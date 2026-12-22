@@ -127,7 +127,6 @@ import { ProviderRefresh } from "./provider/refresh.js"
 import { GatewayDiscoveryPlugin } from "./provider/discovery.js"
 import { DynamicProviderPlugin } from "./provider/dynamic.js"
 import { OpencodePlugin } from "./provider/opencode.js"
-import { SnowflakeCortexPlugin } from "./provider/snowflake-cortex.js"
 import { ClaudeWebSearch } from "./provider/claude-agent/claude/websearch.js"
 import { WebSearchPlugins } from "./websearch/index.js"
 import { SkillPlugin } from "./skill.js"
@@ -293,8 +292,6 @@ const post = [
   McpSkillPlugin.Plugin,
   ConfigIdentityPlugin.Plugin,
   ConfigProviderPlugin.Plugin,
-  // After config's plugin so configured `account` and `token` are consumed and expanded instead of re-overlaid.
-  SnowflakeCortexPlugin,
   // After config's plugin, so the providers it discovers for already carry their configured settings and headers.
   GatewayDiscoveryPlugin,
   // Run the dynamic npm SDK loader after SDK, instance, and external plugins register their `sdk` hooks.

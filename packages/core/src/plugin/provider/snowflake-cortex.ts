@@ -1,17 +1,15 @@
 import { define } from "@opencode/plugin/effect/plugin"
-import type { Document } from "@opencode/schema/config"
 import { Form } from "@opencode/schema/form"
 import { Clock, Deferred, Effect, Exit, Option, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { App } from "../../app.js"
-import { Config } from "../../config.js"
-import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
+import { configuredSettings } from "./configured.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const providerID = Provider.ID.make("snowflake-cortex")
@@ -44,21 +42,8 @@ export const SnowflakeCortexPlugin = define({
     const http = yield* HttpClient.HttpClient
     const credentials = yield* Credential.Service
     const integrations = yield* Integration.Service
-    const config = yield* Effect.serviceOption(Config.Service)
-    const loaded = Option.isSome(config)
-      ? yield* ConfigEntryObserver.observe(
-          config.value,
-          ctx.event,
-          ctx.integration.reload(),
-          (entries) =>
-            entries.findLast(
-              (entry): entry is Document =>
-                entry.type === "document" && entry.info.providers?.[providerID]?.env !== undefined,
-            )?.info.providers?.[providerID]?.env,
-        )
-      : undefined
-    const savedAccount = { value: "" }
-    const accounts = new Map<string, string>()
+    const configured = yield* configuredSettings(providerID)
+    const account = { value: "" }
     const saved = Effect.gen(function* () {
       const connection = yield* integrations.connection.active(integrationID)
       return connection?.type === "credential" ? yield* credentials.get(connection.id) : undefined
@@ -100,16 +85,11 @@ export const SnowflakeCortexPlugin = define({
         integrationID,
         method: { type: "key", label: "Paste PAT or bearer token", form: accountForm },
       })
-      // SNOWFLAKE_ACCOUNT configures the endpoint; it is not a token. Keep explicit user env overrides.
-      const envConfigured = loaded?.entries.some(
-        (entry) => entry.type === "document" && entry.info.providers?.[providerID]?.env !== undefined,
-      )
-      if (!envConfigured) {
-        editor.method.update({
-          integrationID,
-          method: { type: "env", names: ["SNOWFLAKE_CORTEX_TOKEN", "SNOWFLAKE_CORTEX_PAT"] },
-        })
-      }
+      // SNOWFLAKE_ACCOUNT configures the endpoint; it is not a token.
+      editor.method.update({
+        integrationID,
+        method: { type: "env", names: ["SNOWFLAKE_CORTEX_TOKEN", "SNOWFLAKE_CORTEX_PAT"] },
+      })
       editor.method.update({
         integrationID,
         method: {
@@ -189,45 +169,34 @@ export const SnowflakeCortexPlugin = define({
 
     const load = Effect.gen(function* () {
       const value = (yield* saved)?.value
-      const previous = savedAccount.value
-      savedAccount.value = normalizeAccount(process.env.SNOWFLAKE_ACCOUNT ?? value?.metadata?.account)
-      return savedAccount.value !== previous
+      const previous = account.value
+      account.value = normalizeAccount(process.env.SNOWFLAKE_ACCOUNT ?? value?.metadata?.account ?? configured?.account)
+      return account.value !== previous
     })
     yield* load
     yield* ctx.provider.transform((providers) => {
-      accounts.clear()
-      const primary = providers.get(providerID)
-      const primaryAccount = savedAccount.value || normalizeAccount(primary?.provider.settings?.account)
-      for (const item of providers.list()) {
-        if (item.provider.id !== providerID && item.provider.canonical !== providerID) continue
-        // `account` and `token` configure the endpoint and key; left in settings, they'd be sent as provider options.
-        const { account: configuredAccount, token, ...settings } = item.provider.settings ?? {}
-        const account =
-          item.provider.id === providerID ? primaryAccount : normalizeAccount(configuredAccount) || primaryAccount
-        accounts.set(item.provider.id, account)
-        providers.update(item.provider.id, (provider) => {
-          provider.settings = {
-            ...settings,
-            baseURL: endpoint(settings.baseURL, account),
-            ...(typeof token === "string" && settings.apiKey === undefined ? { apiKey: token } : {}),
-          }
-        })
-      }
+      const item = providers.get(providerID)
+      if (!item) return
+      // `account` and `token` configure the endpoint and key; left in settings, they'd be sent as provider options.
+      const { account: _, token, ...settings } = { ...item.provider.settings, ...configured }
+      providers.update(providerID, (provider) => {
+        provider.settings = {
+          ...settings,
+          baseURL: endpoint(settings.baseURL, account.value),
+          ...(typeof token === "string" ? { apiKey: token } : {}),
+        }
+      })
     })
     yield* ctx.model.transform((models) => {
-      for (const [id, account] of accounts) {
-        for (const item of models.list(id)) {
-          models.update(id, item.id, (model) => {
-            if (id === providerID) {
-              model.compatibility = { maxTokensField: "max_completion_tokens", ...model.compatibility }
-              // Cortex Chat Completions caches Claude only through explicit `cache_control` breakpoints.
-              if ((model.modelID ?? model.id).includes("claude"))
-                model.compatibility = { cacheFormat: "anthropic", ...model.compatibility }
-            }
-            if (model.settings?.baseURL !== undefined)
-              model.settings.baseURL = endpoint(model.settings.baseURL, account)
-          })
-        }
+      for (const item of models.list(providerID)) {
+        models.update(providerID, item.id, (model) => {
+          model.compatibility = { maxTokensField: "max_completion_tokens", ...model.compatibility }
+          // Cortex Chat Completions caches Claude only through explicit `cache_control` breakpoints.
+          if ((model.modelID ?? model.id).includes("claude"))
+            model.compatibility = { cacheFormat: "anthropic", ...model.compatibility }
+          if (model.settings?.baseURL !== undefined)
+            model.settings.baseURL = endpoint(model.settings.baseURL, account.value)
+        })
       }
     })
     yield* ProviderRefresh.onSwitch(integrationID, ProviderRefresh.reloadIfChanged(load, ctx.provider.reload()))

@@ -1,5 +1,11 @@
 import { AmazonBedrockPlugin } from "./provider/amazon-bedrock.js"
-import { CerebrasPlugin, KiloPlugin, LLMGatewayPlugin, NvidiaPlugin, ZenmuxPlugin } from "./provider/attribution.js"
+import {
+  CerebrasPlugin,
+  KiloPlugin,
+  LLMGatewayPlugin,
+  NvidiaPlugin,
+  ZenmuxPlugin,
+} from "./provider/attribution.js"
 import { AzurePlugin } from "./provider/azure.js"
 import { BifrostPlugin } from "./provider/bifrost.js"
 import { ChatGPTPlugin } from "./provider/chatgpt.js"
@@ -23,6 +29,7 @@ import { PersistentPlugin } from "./persistent.js"
 import { OpenAIPlugin } from "./provider/openai.js"
 import { OpenAIContextCapsPlugin } from "./provider/openai-context-caps.js"
 import { OpenRouterPlugin } from "./provider/openrouter.js"
+import { SnowflakeCortexPlugin } from "./provider/snowflake-cortex.js"
 import { OpencodePlugin } from "./provider/opencode.js"
 import { PoePlugin } from "./provider/poe.js"
 import { PortkeyPlugin } from "./provider/portkey.js"
@@ -56,6 +63,7 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   NvidiaPlugin,
   OllamaPlugin,
   OpencodePlugin,
+  SnowflakeCortexPlugin,
   OpenAIPlugin,
   PersistentPlugin,
   OpenAIContextCapsPlugin,
