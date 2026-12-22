@@ -1,5 +1,8 @@
 import { ai, AI, Message } from "@opencode/ai/effect"
 import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
+import { Config } from "@opencode/core/config"
+import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Location } from "@opencode/core/location"
@@ -8,16 +11,19 @@ import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
+import { ProviderPlugins } from "@opencode/core/plugin/provider"
 import { SnowflakeCortexPlugin } from "@opencode/core/plugin/provider/snowflake-cortex"
+import { Document, Event, Info } from "@opencode/schema/config"
 import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { expect } from "bun:test"
-import { Effect, Layer, Schedule, Stream } from "effect"
+import { Effect, Layer, Schedule, Schema, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
 import { withEnv } from "../fixture/env"
+import { drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
@@ -308,6 +314,75 @@ it.live("refreshes expired OAuth during native model resolution and persists rot
         refresh: "rotated-refresh",
         metadata: { account: "myorg-myaccount" },
       })
+    }),
+  ),
+)
+
+it.effect("runs after ConfigProviderPlugin so configured account and token are consumed and custom env is kept", () =>
+  withEnv(env, () =>
+    Effect.gen(function* () {
+      expect(ProviderPlugins).not.toContain(SnowflakeCortexPlugin)
+      const config = yield* Config.Test
+      yield* config.setEntries([
+        new Document({
+          type: "document",
+          info: Schema.decodeUnknownSync(Info)({
+            providers: {
+              "snowflake-cortex": {
+                env: ["CUSTOM_SNOWFLAKE_TOKEN"],
+                settings: { account: "myorg-myaccount", token: "configured-pat" },
+              },
+            },
+          }),
+        }),
+      ])
+      const providers = yield* Provider.Service
+      const integrations = yield* Integration.Service
+      yield* providers.transform((editor) => {
+        editor.update(providerID, (provider) => {
+          provider.package = "@opencode/ai/providers/openai-compatible"
+          provider.settings = { baseURL: "https://${SNOWFLAKE_ACCOUNT}.snowflakecomputing.com/api/v2/cortex/v1" }
+        })
+      })
+      const host = yield* PluginHost.make(yield* Plugin.Service, "test")
+      yield* ConfigProviderPlugin.Plugin.effect(host)
+      yield* SnowflakeCortexPlugin.effect(host).pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make(() => Effect.die("unused")),
+        ),
+      )
+
+      const provider = yield* providers.get(providerID)
+      expect(provider?.settings?.baseURL).toBe(`${endpoint}/api/v2/cortex/v1`)
+      expect(provider?.settings?.apiKey).toBe("configured-pat")
+      expect(provider?.settings).not.toHaveProperty("account")
+      expect(provider?.settings).not.toHaveProperty("token")
+
+      const integration = yield* integrations.get(integrationID)
+      const envMethod = integration?.methods.find((method) => method.type === "env")
+      expect(envMethod).toMatchObject({ type: "env", names: ["CUSTOM_SNOWFLAKE_TOKEN"] })
+
+      yield* config.setEntries([
+        new Document({
+          type: "document",
+          info: Schema.decodeUnknownSync(Info)({
+            providers: {
+              "snowflake-cortex": {
+                settings: { account: "other-account", token: "configured-pat", apiKey: "explicit-key" },
+              },
+            },
+          }),
+        }),
+      ])
+      const bus = yield* Bus.Service
+      yield* bus.publish(Event.Updated, {})
+      yield* drain
+      const updated = yield* providers.get(providerID)
+      expect(updated?.settings?.baseURL).toBe("https://other-account.snowflakecomputing.com/api/v2/cortex/v1")
+      expect(updated?.settings?.apiKey).toBe("explicit-key")
+      expect(updated?.settings).not.toHaveProperty("account")
+      expect(updated?.settings).not.toHaveProperty("token")
     }),
   ),
 )

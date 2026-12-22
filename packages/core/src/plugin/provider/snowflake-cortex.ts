@@ -1,15 +1,17 @@
 import { define } from "@opencode/plugin/effect/plugin"
+import type { Document } from "@opencode/schema/config"
 import { Form } from "@opencode/schema/form"
 import { Clock, Deferred, Effect, Exit, Option, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { App } from "../../app.js"
+import { Config } from "../../config.js"
+import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
-import { configuredSettings } from "./configured.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const providerID = Provider.ID.make("snowflake-cortex")
@@ -42,8 +44,21 @@ export const SnowflakeCortexPlugin = define({
     const http = yield* HttpClient.HttpClient
     const credentials = yield* Credential.Service
     const integrations = yield* Integration.Service
-    const configured = yield* configuredSettings(providerID)
-    const account = { value: "" }
+    const config = yield* Effect.serviceOption(Config.Service)
+    const loaded = Option.isSome(config)
+      ? yield* ConfigEntryObserver.observe(
+          config.value,
+          ctx.event,
+          ctx.integration.reload(),
+          (entries) =>
+            entries.findLast(
+              (entry): entry is Document =>
+                entry.type === "document" && entry.info.providers?.[providerID]?.env !== undefined,
+            )?.info.providers?.[providerID]?.env,
+        )
+      : undefined
+    const savedAccount = { value: "" }
+    const resolvedAccount = { value: "" }
     const saved = Effect.gen(function* () {
       const connection = yield* integrations.connection.active(integrationID)
       return connection?.type === "credential" ? yield* credentials.get(connection.id) : undefined
@@ -85,11 +100,16 @@ export const SnowflakeCortexPlugin = define({
         integrationID,
         method: { type: "key", label: "Paste PAT or bearer token", form: accountForm },
       })
-      // SNOWFLAKE_ACCOUNT configures the endpoint; it is not a token.
-      editor.method.update({
-        integrationID,
-        method: { type: "env", names: ["SNOWFLAKE_CORTEX_TOKEN", "SNOWFLAKE_CORTEX_PAT"] },
-      })
+      // SNOWFLAKE_ACCOUNT configures the endpoint; it is not a token. Keep explicit user env overrides.
+      const envConfigured = loaded?.entries.some(
+        (entry) => entry.type === "document" && entry.info.providers?.[providerID]?.env !== undefined,
+      )
+      if (!envConfigured) {
+        editor.method.update({
+          integrationID,
+          method: { type: "env", names: ["SNOWFLAKE_CORTEX_TOKEN", "SNOWFLAKE_CORTEX_PAT"] },
+        })
+      }
       editor.method.update({
         integrationID,
         method: {
@@ -169,21 +189,23 @@ export const SnowflakeCortexPlugin = define({
 
     const load = Effect.gen(function* () {
       const value = (yield* saved)?.value
-      const previous = account.value
-      account.value = normalizeAccount(process.env.SNOWFLAKE_ACCOUNT ?? value?.metadata?.account ?? configured?.account)
-      return account.value !== previous
+      const previous = savedAccount.value
+      savedAccount.value = normalizeAccount(process.env.SNOWFLAKE_ACCOUNT ?? value?.metadata?.account)
+      if (savedAccount.value !== previous) resolvedAccount.value = savedAccount.value
+      return savedAccount.value !== previous
     })
     yield* load
     yield* ctx.provider.transform((providers) => {
       const item = providers.get(providerID)
       if (!item) return
       // `account` and `token` configure the endpoint and key; left in settings, they'd be sent as provider options.
-      const { account: _, token, ...settings } = { ...item.provider.settings, ...configured }
+      const { account: configuredAccount, token, ...settings } = item.provider.settings ?? {}
+      resolvedAccount.value = savedAccount.value || normalizeAccount(configuredAccount)
       providers.update(providerID, (provider) => {
         provider.settings = {
           ...settings,
-          baseURL: endpoint(settings.baseURL, account.value),
-          ...(typeof token === "string" ? { apiKey: token } : {}),
+          baseURL: endpoint(settings.baseURL, resolvedAccount.value),
+          ...(typeof token === "string" && settings.apiKey === undefined ? { apiKey: token } : {}),
         }
       })
     })
@@ -195,7 +217,7 @@ export const SnowflakeCortexPlugin = define({
           if ((model.modelID ?? model.id).includes("claude"))
             model.compatibility = { cacheFormat: "anthropic", ...model.compatibility }
           if (model.settings?.baseURL !== undefined)
-            model.settings.baseURL = endpoint(model.settings.baseURL, account.value)
+            model.settings.baseURL = endpoint(model.settings.baseURL, resolvedAccount.value)
         })
       }
     })

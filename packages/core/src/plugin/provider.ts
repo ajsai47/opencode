@@ -1,11 +1,5 @@
 import { AmazonBedrockPlugin } from "./provider/amazon-bedrock.js"
-import {
-  CerebrasPlugin,
-  KiloPlugin,
-  LLMGatewayPlugin,
-  NvidiaPlugin,
-  ZenmuxPlugin,
-} from "./provider/attribution.js"
+import { CerebrasPlugin, KiloPlugin, LLMGatewayPlugin, NvidiaPlugin, ZenmuxPlugin } from "./provider/attribution.js"
 import { AzurePlugin } from "./provider/azure.js"
 import { BifrostPlugin } from "./provider/bifrost.js"
 import { ChatGPTPlugin } from "./provider/chatgpt.js"
@@ -29,7 +23,6 @@ import { PersistentPlugin } from "./persistent.js"
 import { OpenAIPlugin } from "./provider/openai.js"
 import { OpenAIContextCapsPlugin } from "./provider/openai-context-caps.js"
 import { OpenRouterPlugin } from "./provider/openrouter.js"
-import { SnowflakeCortexPlugin } from "./provider/snowflake-cortex.js"
 import { OpencodePlugin } from "./provider/opencode.js"
 import { PoePlugin } from "./provider/poe.js"
 import { PortkeyPlugin } from "./provider/portkey.js"
@@ -40,6 +33,8 @@ import { XAIPlugin } from "./provider/xai.js"
 import type { PluginInternal } from "./internal.js"
 
 export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
+  // First so Console providers are integrated before other provider plugins tune their canonical provider.
+  OpencodePlugin,
   AmazonBedrockPlugin,
   AzurePlugin,
   BifrostPlugin,
@@ -62,8 +57,6 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   NeonPlugin,
   NvidiaPlugin,
   OllamaPlugin,
-  OpencodePlugin,
-  SnowflakeCortexPlugin,
   OpenAIPlugin,
   PersistentPlugin,
   OpenAIContextCapsPlugin,

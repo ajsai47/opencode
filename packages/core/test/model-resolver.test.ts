@@ -2332,6 +2332,46 @@ describe("ModelResolver", () => {
     }),
   )
 
+  it.effect("rejects non-language packages when resolving a chat model", () =>
+    Effect.gen(function* () {
+      const failure = yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/typesafe-ai/decisions", {
+          settings: { baseURL: "https://decision.example/v1", apiKey: "secret" },
+        }),
+      ).pipe(Effect.flip)
+
+      expect(failure).toMatchObject({
+        _tag: "SessionRunnerModel.UnsupportedPackageError",
+        providerID: "test-provider",
+        modelID: "test-model",
+        package: "@opencode/ai/providers/typesafe-ai/decisions",
+      })
+    }),
+  )
+
+  it.effect("omits configured gatewayApiKey when a stored credential is active", () =>
+    Effect.gen(function* () {
+      const credential = Credential.Key.make({ type: "key", key: "stored-key" })
+      const api = ChatCompletions.with({ baseURL: "https://example.test/v1" })
+      yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/cloudflare-ai-gateway", {
+          settings: { accountId: "acct", gatewayApiKey: "stale-gateway-key" },
+        }),
+        credential,
+        {
+          loadPackage: () =>
+            Effect.succeed({
+              model: (modelID, settings) => {
+                expect(settings).toMatchObject({ accountId: "acct", apiKey: "stored-key" })
+                expect(settings).not.toHaveProperty("gatewayApiKey")
+                return languageModel({ id: modelID, provider: "cloudflare-ai-gateway", api })
+              },
+            }),
+        },
+      )
+    }),
+  )
+
   it.effect("reports whether a catalog model declares a provider package", () =>
     Effect.sync(() => {
       expect(ModelResolver.hasPackage(model(Provider.aisdk("@ai-sdk/openai")))).toBe(true)

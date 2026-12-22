@@ -26,6 +26,8 @@ import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { ProviderPlugins } from "@opencode/core/plugin/provider"
+import { CloudflareAIGatewayPlugin } from "@opencode/core/plugin/provider/cloudflare-ai-gateway"
 import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { OpencodePlugin } from "@opencode/core/plugin/provider/opencode"
 import { Provider } from "@opencode/core/provider"
@@ -2938,6 +2940,59 @@ describe("OpencodePlugin with a Console config", () => {
           expect(consoleOpenAI.settings?.transport).toBeUndefined()
         }),
       (server) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
+  it.effect("registers OpencodePlugin first so Console providers skip earlier provider plugins' local tuning", () =>
+    withEnv({ CLOUDFLARE_ACCOUNT_ID: "local-acct", CLOUDFLARE_GATEWAY_ID: "local-gw" }, () =>
+      Effect.acquireUseRelease(
+        Effect.sync(() =>
+          Bun.serve({
+            port: 0,
+            fetch: () =>
+              Response.json({
+                $schema,
+                providers: {
+                  "console-cf": {
+                    canonical: "cloudflare-ai-gateway",
+                    name: "Console Cloudflare",
+                    package: "@opencode/ai/providers/openai-compatible",
+                    settings: { baseURL: "https://proxy.example/v1" },
+                  },
+                },
+              }),
+          }),
+        ),
+        (server) =>
+          Effect.gen(function* () {
+            expect(ProviderPlugins[0]).toBe(OpencodePlugin)
+            const credentials = yield* Credential.Service
+            const providers = yield* Provider.Service
+            const cf = Provider.ID.make("cloudflare-ai-gateway")
+            yield* providers.transform((catalog) =>
+              catalog.update(cf, (provider) => {
+                provider.package = "@opencode/ai/providers/cloudflare-ai-gateway"
+              }),
+            )
+            yield* credentials.create({
+              integrationID: Integration.ID.make("opencode"),
+              value: Credential.Key.make({ type: "key", key: "secret", metadata: { server: server.url.origin } }),
+            })
+            const host = yield* PluginHost.make(yield* Plugin.Service, "test")
+            yield* OpencodePlugin.effect(host).pipe(inProcess(server))
+            yield* CloudflareAIGatewayPlugin.effect(host)
+            yield* ConfigProviderPlugin.Plugin.effect(host)
+
+            expect(required(yield* providers.get(cf)).settings).toMatchObject({
+              accountId: "local-acct",
+              gatewayId: "local-gw",
+            })
+            const consoleCF = required(yield* providers.get(Provider.ID.make("console-cf")))
+            expect(consoleCF.settings?.accountId).toBeUndefined()
+            expect(consoleCF.settings?.gatewayId).toBeUndefined()
+          }),
+        (server) => Effect.promise(() => server.stop(true)),
+      ),
     ),
   )
 

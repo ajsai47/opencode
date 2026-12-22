@@ -12,6 +12,7 @@ import { Provider } from "../src/provider.js"
 import { AmazonBedrock } from "../src/providers/amazon-bedrock.js"
 import { Anthropic } from "../src/providers/anthropic.js"
 import { AnthropicCompatible } from "../src/providers/anthropic-compatible.js"
+import { CloudflareAIGateway } from "../src/providers/cloudflare-ai-gateway.js"
 import { Google } from "../src/providers/google.js"
 import { Secret } from "../src/secret.js"
 import { GoogleVertex } from "../src/providers/google-vertex.js"
@@ -82,9 +83,7 @@ describe("Provider.make", () => {
 
   it.effect("rejects duplicate API names eagerly when defining a provider", () =>
     Effect.sync(() => {
-      const sameKind = thrown(() =>
-        Provider.make({ id: "dup", apis: { language: [OpenAIChat.api, OpenAIChat.api] } }),
-      )
+      const sameKind = thrown(() => Provider.make({ id: "dup", apis: { language: [OpenAIChat.api, OpenAIChat.api] } }))
       expect(sameKind).toBeInstanceOf(AIError)
       expect((sameKind as AIError).reason).toBeInstanceOf(AIError.ProviderConfiguration)
       expect((sameKind as AIError).message).toBe('dup defines duplicate API name "chat-completions"')
@@ -294,6 +293,27 @@ describe("cloud providers", () => {
       expect(anthropicCalls[0]?.headers.get("authorization")).toBe("Bearer anthropic-token")
       expect(compatCalls[0]?.headers.get("authorization")).toBe("Bearer compat-token")
       expect(vertexCalls[0]?.headers.get("authorization")).toBe("Bearer vertex-token")
+    }),
+  )
+
+  it.effect("strips accessToken and gatewayApiKey on providers that do not consume them", () =>
+    Effect.gen(function* () {
+      const foreign = OpenAI.openai({
+        apiKey: "openai-key",
+        accessToken: "vertex-secret",
+        gatewayApiKey: "gateway-secret",
+      } as Provider.Settings & Record<string, unknown>).model("gpt-5.4")
+      expect(foreign.options?.native).not.toHaveProperty("accessToken")
+      expect(foreign.options?.native).not.toHaveProperty("gatewayApiKey")
+
+      const gateway = CloudflareAIGateway.model("openai/gpt-5.4", {
+        accountId: "acct",
+        gatewayId: "gw",
+        gatewayApiKey: "gateway-secret",
+      })
+      const gatewayCalls = yield* sent(ai.generate(ai.request({ model: gateway, prompt: "hi" })))
+      expect(gatewayCalls[0]?.headers.get("cf-aig-authorization")).toBe("Bearer gateway-secret")
+      expect(gateway.options?.native).not.toHaveProperty("gatewayApiKey")
     }),
   )
 })

@@ -5,6 +5,7 @@ import {
   ai,
   type LanguageModel,
   type DecisionModel,
+  type EmbeddingModel,
   type ImageModel,
   type TranscriptionModel,
   type SpeechModel,
@@ -263,6 +264,7 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
     try: () => module.model(resolved.modelID ?? resolved.id, settings),
     catch: (cause) => constructionError(resolved, cause),
   })
+  if (built.kind !== "language") return yield* unsupported(resolved)
   return yield* Effect.try({
     try: () => {
       const timeouts = Provider.timeouts(configured, resolved.family)
@@ -403,7 +405,7 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
     ...Struct.omit(mapped, [
       ...AISDKNative.sdkSettings,
       ...foreignConnectionKeys(resolved, specifier),
-      ...(credential ? ["accessToken", "apiKey", "authToken"] : []),
+      ...(credential ? CREDENTIAL_KEYS : []),
     ]),
     ...(resolved.canonical === undefined ? {} : { provider: resolved.canonical }),
     ...nativeCredentialSettings(resolved, specifier, credential),
@@ -418,6 +420,7 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
 })
 
 type MediaModel = ImageModel | VideoModel | DecisionModel | TranscriptionModel | SpeechModel
+type BuiltModel = LanguageModel | MediaModel | EmbeddingModel
 
 /**
  * Builds an image, video, decision, transcription or speech model from its catalog package. The entrypoint
@@ -426,14 +429,14 @@ type MediaModel = ImageModel | VideoModel | DecisionModel | TranscriptionModel |
  */
 const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <Runtime extends MediaModel>(
   model: RuntimeInfo,
-  is: (model: LanguageModel | MediaModel) => model is Runtime,
+  is: (model: BuiltModel) => model is Runtime,
   credential?: Credential.Value,
   dependencies?: Dependencies,
 ) {
   const { resolved, configured, module, settings } = yield* loadCatalogPackage(model, credential, dependencies)
   const timeouts = Provider.timeouts(configured, resolved.family)
   const runtime = yield* Effect.try({
-    try: (): LanguageModel | MediaModel => module.model(resolved.modelID ?? resolved.id, settings),
+    try: () => module.model(resolved.modelID ?? resolved.id, settings),
     catch: (cause) => constructionError(resolved, cause),
   })
   // Catalog and config compatibility tell a decision route how its host takes media, as chat does above.
@@ -458,7 +461,7 @@ const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <
 
 const byKind =
   <K extends MediaModel["kind"]>(kind: K) =>
-  (model: LanguageModel | MediaModel): model is Extract<MediaModel, { readonly kind: K }> =>
+  (model: BuiltModel): model is Extract<MediaModel, { readonly kind: K }> =>
     model.kind === kind
 
 const constructionError = (model: RuntimeInfo, cause: unknown) =>
@@ -626,7 +629,7 @@ export const layer = Layer.effect(
               // The identity's token replaces any configured key. AI SDK packages require a key, so they get a
               // placeholder that their transport removes before the request leaves; see AISDK.IDENTITY_KEY.
               settings: {
-                ...(settings && Struct.omit(settings, ["apiKey", "authToken", "accessToken"])),
+                ...(settings && Struct.omit(settings, CREDENTIAL_KEYS)),
                 apiKey: Provider.isAISDK(selectedVariant.package) ? AISDK.IDENTITY_KEY : false,
               },
             }
@@ -651,16 +654,8 @@ export const layer = Layer.effect(
     })
     const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
       const { provider, credential, credentialID, runtimeInfo } = yield* prepare(selected, variant)
-      // An enabled provider without a key is a keyless host: the package gets `apiKey: false` and builds no auth. AI SDK
-      // packages read their own environment, so they keep their settings.
-      const keyless =
-        provider?.activation === "enabled" &&
-        credential === undefined &&
-        !hasConfiguredAuth(runtimeInfo) &&
-        usesAPIKeyAuth(runtimeInfo.package) &&
-        !Provider.isAISDK(runtimeInfo.package)
       const model = yield* fromCatalogModel(
-        keyless ? { ...runtimeInfo, settings: { ...runtimeInfo.settings, apiKey: false } } : runtimeInfo,
+        withKeylessAuth(provider, credential, runtimeInfo),
         credential,
         dependencies,
       )
@@ -693,14 +688,8 @@ export const layer = Layer.effect(
       // `@opencode/ai` exports no protocol modules, so a protocol without an entrypoint can't be loaded.
       if (info.package?.startsWith("@opencode/ai/protocols/")) return yield* unsupported(info)
       const { provider, credential, runtimeInfo } = yield* prepare(info, ref.variant)
-      // Same no-key rule as chat in `load`.
-      const keyless =
-        provider?.activation === "enabled" &&
-        credential === undefined &&
-        !hasConfiguredAuth(runtimeInfo) &&
-        usesAPIKeyAuth(runtimeInfo.package)
       return yield* fromCatalogMedia(
-        keyless ? { ...runtimeInfo, settings: { ...runtimeInfo.settings, apiKey: false } } : runtimeInfo,
+        withKeylessAuth(provider, credential, runtimeInfo),
         byKind(kind),
         credential,
         dependencies,
@@ -738,17 +727,29 @@ export const layer = Layer.effect(
   }),
 )
 
-function hasConfiguredAuth(model: RuntimeInfo) {
-  return [
-    model.settings?.apiKey,
-    model.settings?.gatewayApiKey,
-    model.settings?.authToken,
-    model.settings?.accessToken,
-  ].some((value) => typeof value === "string" && value !== "")
+const CREDENTIAL_KEYS = ["accessToken", "apiKey", "authToken", "gatewayApiKey"] as const
+
+// An enabled provider without a key is a keyless host: the package gets `apiKey: false` and builds no auth. AI SDK
+// packages read their own environment, so they keep their settings.
+function withKeylessAuth(
+  provider: Provider.Info | undefined,
+  credential: Credential.Value | undefined,
+  model: RuntimeInfo,
+) {
+  const keyless =
+    provider?.activation === "enabled" &&
+    credential === undefined &&
+    !hasConfiguredAuth(model) &&
+    ProviderPackages.usesAPIKeyAuth(model.package) &&
+    !Provider.isAISDK(model.package)
+  return keyless ? { ...model, settings: { ...model.settings, apiKey: false } } : model
 }
 
-function usesAPIKeyAuth(packageName: string | undefined) {
-  return ProviderPackages.usesAPIKeyAuth(packageName)
+function hasConfiguredAuth(model: RuntimeInfo) {
+  return CREDENTIAL_KEYS.some((key) => {
+    const value = model.settings?.[key]
+    return typeof value === "string" && value !== ""
+  })
 }
 
 export const node = makeLocationNode({

@@ -1383,4 +1383,68 @@ describe("ModelsDevPlugin", () => {
       ])
     }).pipe(Effect.provide(models(path.join(import.meta.dir, "fixtures", "models-dev-reasoning.json")))),
   )
+
+  isolated.effect("picks default package from chat models deterministically and pairs baseURL with it", () =>
+    Effect.gen(function* () {
+      const entry = (id: string, type: string, protocol: string, pkg: string, baseURL?: string) => ({
+        id,
+        type,
+        name: id,
+        release_date: "2026-01-01",
+        modalities: { input: ["text"], output: ["text"] },
+        capabilities: { tools: { supported: type === "chat" }, reasoning: { supported: false } },
+        limit: { context: 128000, output: 8192 },
+        recommended_api: protocol,
+        api: { [protocol]: { ...(baseURL === undefined ? {} : { base_url: baseURL }), sdk: { opencodeai: pkg } } },
+      })
+      const decode = (modelsRecord: Record<string, unknown>) =>
+        ModelsDev.decodeSnapshot(
+          JSON.stringify({
+            acme: { id: "acme", name: "Acme", env: ["ACME_API_KEY"], models: modelsRecord },
+          }),
+        ).pipe(Effect.map((items) => items[0]?.info))
+
+      const dec1 = entry(
+        "d1",
+        "decision",
+        "systemone",
+        "@opencode/ai/providers/typesafe-ai/decisions",
+        "https://d.test/v1",
+      )
+      const dec2 = entry(
+        "d2",
+        "decision",
+        "systemone",
+        "@opencode/ai/providers/typesafe-ai/decisions",
+        "https://d.test/v1",
+      )
+      const chatA = entry("ca", "chat", "messages", "@opencode/ai/providers/anthropic-compatible", "https://a.test/v1")
+      const chatO = entry(
+        "co",
+        "chat",
+        "chat-completions",
+        "@opencode/ai/providers/openai-compatible",
+        "https://o.test/v1",
+      )
+      const chatNoUrl = entry("cn", "chat", "chat-completions", "@opencode/ai/providers/openai-compatible")
+
+      // Even when decision models outnumber chat models, chat wins.
+      expect(yield* decode({ d1: dec1, d2: dec2, co: chatO })).toMatchObject({
+        package: "@opencode/ai/providers/openai-compatible",
+        settings: { baseURL: "https://o.test/v1" },
+      })
+
+      // Tied chat packages break ties deterministically regardless of key order, and pair baseURL with the winner.
+      const forward = yield* decode({ d1: dec1, d2: dec2, ca: chatA, co: chatO })
+      const reversed = yield* decode({ co: chatO, ca: chatA, d2: dec2, d1: dec1 })
+      expect(forward).toMatchObject({
+        package: "@opencode/ai/providers/anthropic-compatible",
+        settings: { baseURL: "https://a.test/v1" },
+      })
+      expect(reversed).toEqual(forward)
+
+      // If any packaged model omits baseURL, the provider leaves baseURL unset so it isn't inherited.
+      expect((yield* decode({ ca: chatA, cn: chatNoUrl }))?.settings?.baseURL).toBeUndefined()
+    }),
+  )
 })
