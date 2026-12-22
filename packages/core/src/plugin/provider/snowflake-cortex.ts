@@ -58,7 +58,7 @@ export const SnowflakeCortexPlugin = define({
         )
       : undefined
     const savedAccount = { value: "" }
-    const resolvedAccount = { value: "" }
+    const accounts = new Map<string, string>()
     const saved = Effect.gen(function* () {
       const connection = yield* integrations.connection.active(integrationID)
       return connection?.type === "credential" ? yield* credentials.get(connection.id) : undefined
@@ -191,34 +191,43 @@ export const SnowflakeCortexPlugin = define({
       const value = (yield* saved)?.value
       const previous = savedAccount.value
       savedAccount.value = normalizeAccount(process.env.SNOWFLAKE_ACCOUNT ?? value?.metadata?.account)
-      if (savedAccount.value !== previous) resolvedAccount.value = savedAccount.value
       return savedAccount.value !== previous
     })
     yield* load
     yield* ctx.provider.transform((providers) => {
-      const item = providers.get(providerID)
-      if (!item) return
-      // `account` and `token` configure the endpoint and key; left in settings, they'd be sent as provider options.
-      const { account: configuredAccount, token, ...settings } = item.provider.settings ?? {}
-      resolvedAccount.value = savedAccount.value || normalizeAccount(configuredAccount)
-      providers.update(providerID, (provider) => {
-        provider.settings = {
-          ...settings,
-          baseURL: endpoint(settings.baseURL, resolvedAccount.value),
-          ...(typeof token === "string" && settings.apiKey === undefined ? { apiKey: token } : {}),
-        }
-      })
+      accounts.clear()
+      const primary = providers.get(providerID)
+      const primaryAccount = savedAccount.value || normalizeAccount(primary?.provider.settings?.account)
+      for (const item of providers.list()) {
+        if (item.provider.id !== providerID && item.provider.canonical !== providerID) continue
+        // `account` and `token` configure the endpoint and key; left in settings, they'd be sent as provider options.
+        const { account: configuredAccount, token, ...settings } = item.provider.settings ?? {}
+        const account =
+          item.provider.id === providerID ? primaryAccount : normalizeAccount(configuredAccount) || primaryAccount
+        accounts.set(item.provider.id, account)
+        providers.update(item.provider.id, (provider) => {
+          provider.settings = {
+            ...settings,
+            baseURL: endpoint(settings.baseURL, account),
+            ...(typeof token === "string" && settings.apiKey === undefined ? { apiKey: token } : {}),
+          }
+        })
+      }
     })
     yield* ctx.model.transform((models) => {
-      for (const item of models.list(providerID)) {
-        models.update(providerID, item.id, (model) => {
-          model.compatibility = { maxTokensField: "max_completion_tokens", ...model.compatibility }
-          // Cortex Chat Completions caches Claude only through explicit `cache_control` breakpoints.
-          if ((model.modelID ?? model.id).includes("claude"))
-            model.compatibility = { cacheFormat: "anthropic", ...model.compatibility }
-          if (model.settings?.baseURL !== undefined)
-            model.settings.baseURL = endpoint(model.settings.baseURL, resolvedAccount.value)
-        })
+      for (const [id, account] of accounts) {
+        for (const item of models.list(id)) {
+          models.update(id, item.id, (model) => {
+            if (id === providerID) {
+              model.compatibility = { maxTokensField: "max_completion_tokens", ...model.compatibility }
+              // Cortex Chat Completions caches Claude only through explicit `cache_control` breakpoints.
+              if ((model.modelID ?? model.id).includes("claude"))
+                model.compatibility = { cacheFormat: "anthropic", ...model.compatibility }
+            }
+            if (model.settings?.baseURL !== undefined)
+              model.settings.baseURL = endpoint(model.settings.baseURL, account)
+          })
+        }
       }
     })
     yield* ProviderRefresh.onSwitch(integrationID, ProviderRefresh.reloadIfChanged(load, ctx.provider.reload()))

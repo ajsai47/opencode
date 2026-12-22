@@ -264,6 +264,12 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
     try: () => module.model(resolved.modelID ?? resolved.id, settings),
     catch: (cause) => constructionError(resolved, cause),
   })
+  if (!isRecord(built) || typeof built.kind !== "string") {
+    return yield* constructionError(
+      resolved,
+      new TypeError(`Provider package ${resolved.package ?? "unknown"} model() did not return a model`),
+    )
+  }
   if (built.kind !== "language") return yield* unsupported(resolved)
   return yield* Effect.try({
     try: () => {

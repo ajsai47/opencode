@@ -1443,8 +1443,20 @@ describe("ModelsDevPlugin", () => {
       })
       expect(reversed).toEqual(forward)
 
-      // If any packaged model omits baseURL, the provider leaves baseURL unset so it isn't inherited.
+      // If any packaged model omits baseURL, the provider leaves baseURL unset so it isn't inherited,
+      // and on a tie prefers a package that builds its own URL (such as Azure) over one that requires baseURL.
       expect((yield* decode({ ca: chatA, cn: chatNoUrl }))?.settings?.baseURL).toBeUndefined()
+      const azureChat = entry(
+        "az",
+        "chat",
+        "chat-completions",
+        "@opencode/ai/providers/azure/chat",
+        "https://${AZURE_RESOURCE_NAME}.openai.azure.com/openai/v1",
+      )
+      expect(yield* decode({ ca: chatA, az: azureChat })).toMatchObject({
+        package: "@opencode/ai/providers/azure/chat",
+      })
+      expect((yield* decode({ ca: chatA, az: azureChat }))?.settings?.baseURL).toBeUndefined()
     }),
   )
 })

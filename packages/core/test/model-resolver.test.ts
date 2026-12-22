@@ -2349,6 +2349,22 @@ describe("ModelResolver", () => {
     }),
   )
 
+  it.effect("maps malformed third-party package return values to ModelInitializationError", () =>
+    Effect.gen(function* () {
+      const failure = yield* ModelResolver.fromCatalogModel(model("custom-provider-package"), undefined, {
+        loadPackage: () => Effect.succeed({ model: () => undefined as never }),
+      }).pipe(Effect.flip)
+
+      expect(failure).toMatchObject({
+        _tag: "SessionRunnerModel.ModelInitializationError",
+        providerID: "test-provider",
+        modelID: "test-model",
+        package: "custom-provider-package",
+        phase: "construct",
+      })
+    }),
+  )
+
   it.effect("omits configured gatewayApiKey when a stored credential is active", () =>
     Effect.gen(function* () {
       const credential = Credential.Key.make({ type: "key", key: "stored-key" })

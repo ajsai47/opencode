@@ -33,8 +33,6 @@ import { XAIPlugin } from "./provider/xai.js"
 import type { PluginInternal } from "./internal.js"
 
 export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
-  // First so Console providers are integrated before other provider plugins tune their canonical provider.
-  OpencodePlugin,
   AmazonBedrockPlugin,
   AzurePlugin,
   BifrostPlugin,
@@ -57,6 +55,7 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   NeonPlugin,
   NvidiaPlugin,
   OllamaPlugin,
+  OpencodePlugin,
   OpenAIPlugin,
   PersistentPlugin,
   OpenAIContextCapsPlugin,
